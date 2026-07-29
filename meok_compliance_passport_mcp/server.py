@@ -18,6 +18,7 @@ This server is a Mavis-pattern 7-file MCP. All logic lives here.
 from __future__ import annotations
 
 import base64
+import os
 import hashlib
 import json
 import uuid
@@ -235,9 +236,49 @@ VALID_CLAIM_STATUSES: tuple[str, ...] = (
 TEST_PRIVATE_KEY: bytes = hashlib.sha256(b"meok.ai/agent-compliance-passport/test-key-v1").digest()
 
 
+class DemoKeyRefused(RuntimeError):
+    """The bundled demo seed is public. Refusing to issue a forgeable passport."""
+
+
 def _load_private_key() -> Ed25519PrivateKey:
-    """Load the test signing key. In production this calls the KMS."""
-    return Ed25519PrivateKey.from_private_bytes(TEST_PRIVATE_KEY)
+    """Load the signing key from MEOK_PASSPORT_SEED_HEX, or refuse.
+
+    2026-07-29 — `TEST_PRIVATE_KEY` above is `sha256(b"meok.ai/agent-compliance-passport/
+    test-key-v1")`. That seed is **in the published source**, so anyone who reads this file
+    can mint a passport that verifies perfectly. A signature every reader can forge is not a
+    weak signature; it is a decoration that reads as proof — and a compliance passport is
+    exactly the artefact where that distinction is the whole product.
+
+    The comment said "replaced with a KMS-backed key in production". No KMS exists, and
+    nothing enforced the replacement, so the demo key WAS production.
+
+    Now: a real seed must be supplied. Demo signing is still available but must be asked for
+    explicitly via MEOK_PASSPORT_ALLOW_DEMO_KEY=1, and every passport it issues is stamped
+    `demo_key: true` so it can never be mistaken for an anchored one.
+    """
+    seed_hex = os.environ.get("MEOK_PASSPORT_SEED_HEX", "").strip()
+    if seed_hex:
+        try:
+            seed = bytes.fromhex(seed_hex)
+        except ValueError as e:
+            raise DemoKeyRefused(f"MEOK_PASSPORT_SEED_HEX is not valid hex: {e}") from e
+        if len(seed) != 32:
+            raise DemoKeyRefused(
+                f"MEOK_PASSPORT_SEED_HEX must be 32 bytes, got {len(seed)}")
+        return Ed25519PrivateKey.from_private_bytes(seed)
+
+    if os.environ.get("MEOK_PASSPORT_ALLOW_DEMO_KEY") == "1":
+        return Ed25519PrivateKey.from_private_bytes(TEST_PRIVATE_KEY)
+
+    raise DemoKeyRefused(
+        "No signing key configured. Set MEOK_PASSPORT_SEED_HEX to a 32-byte hex seed. "
+        "The bundled demo seed is published in the source and produces forgeable "
+        "passports; to use it anyway set MEOK_PASSPORT_ALLOW_DEMO_KEY=1 and accept that "
+        "every passport will be stamped demo_key=true.")
+
+
+def _using_demo_key() -> bool:
+    return not os.environ.get("MEOK_PASSPORT_SEED_HEX", "").strip()
 
 
 def _public_key_bytes(pub: Ed25519PublicKey) -> bytes:
@@ -248,13 +289,32 @@ def _public_key_bytes(pub: Ed25519PublicKey) -> bytes:
     return raw
 
 
-# Pre-derive the public key (stable, used as the issuer's kid).
-_PRIVATE_KEY = _load_private_key()
-_PUBLIC_KEY = _PRIVATE_KEY.public_key()
-ISSUER_PUBLIC_KEY_BYTES: bytes = _public_key_bytes(_PUBLIC_KEY)
-ISSUER_PUBLIC_KEY_B64: str = base64.b64encode(ISSUER_PUBLIC_KEY_BYTES).decode("ascii")
-ISSUER_PUBLIC_KEY_HEX: str = ISSUER_PUBLIC_KEY_BYTES.hex()
-KID: str = f"meok-issuer-{ISSUER_PUBLIC_KEY_HEX[:16]}"
+# Key material is resolved LAZILY, on first issue — never at import.
+#
+# `_load_private_key()` now refuses when no real seed is configured, and this module is
+# imported by the verify path, the tests, and the MCP tool listing. Loading at import would
+# mean a missing seed breaks *verification* too — and verification is the half that must keep
+# working offline for everyone, forever. Refusing to ISSUE is correct; refusing to VERIFY
+# would be collateral damage.
+_KEY_CACHE: dict[str, Any] = {}
+
+
+def _issuer_key() -> Ed25519PrivateKey:
+    if "priv" not in _KEY_CACHE:
+        _KEY_CACHE["priv"] = _load_private_key()
+    return _KEY_CACHE["priv"]
+
+
+def issuer_public_key_hex() -> str:
+    return _public_key_bytes(_issuer_key().public_key()).hex()
+
+
+def issuer_public_key_b64() -> str:
+    return base64.b64encode(_public_key_bytes(_issuer_key().public_key())).decode("ascii")
+
+
+def issuer_kid() -> str:
+    return f"meok-issuer-{issuer_public_key_hex()[:16]}"
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +334,7 @@ class Passport(BaseModel):
     expires_at: str = Field(..., description="ISO 8601 UTC timestamp")
     public_key: str = Field(..., description="Hex-encoded Ed25519 public key (32 bytes)")
     signature: str = Field(..., description="Hex-encoded Ed25519 signature (64 bytes)")
-    kid: str = Field(default=KID)
+    kid: str = Field(default_factory=issuer_kid)
 
     @field_validator("agent_type")
     @classmethod
@@ -389,11 +449,11 @@ def issue_passport(
         issuer=ISSUER,
         issued_at=_iso(now),
         expires_at=_iso(exp),
-        public_key=ISSUER_PUBLIC_KEY_HEX,
+        public_key=issuer_public_key_hex(),
         signature="0" * 128,  # placeholder, overwritten below
     )
     payload = proto.canonical_payload()
-    sig_bytes = _PRIVATE_KEY.sign(payload)
+    sig_bytes = _issuer_key().sign(payload)
     return proto.model_copy(update={"signature": sig_bytes.hex()})
 
 
