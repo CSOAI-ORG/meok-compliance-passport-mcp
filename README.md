@@ -1,3 +1,5 @@
+mcp-name: io.github.CSOAI-ORG/meok-compliance-passport-mcp
+
 # Agent Compliance Passport MCP
 
 [![MCP](https://img.shields.io/badge/MCP-1.0.0-blue.svg)](https://modelcontextprotocol.io)

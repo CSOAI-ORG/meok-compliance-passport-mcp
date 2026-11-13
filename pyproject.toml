@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meok-compliance-passport-mcp"
-version = "1.0.1"
+version = "1.0.3"
 description = "Agent Compliance Passport MCP server - portable, signed credentials AI agents carry to prove compliance with EU AI Act, GDPR, HIPAA, and 9 other frameworks. Verify offline in microseconds."
 readme = "README.md"
 requires-python = ">=3.10"
