@@ -36,7 +36,7 @@ meok-compliance-passport-mcp = "meok_compliance_passport_mcp.server:main"
 
 [project.urls]
 Homepage = "https://meok.ai"
-Documentation = "https://meok.ai/docs/passport"
+Documentation = "https://meok.ai"
 Repository = "https://github.com/meok-ai/meok-compliance-passport-mcp"
 
 [tool.setuptools.packages.find]
